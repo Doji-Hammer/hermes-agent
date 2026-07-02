@@ -100,6 +100,13 @@ models-dev-upstream/
 .cursor/
 .gemini/
 .zed/
+.pi/
+.omc/
+.claude/
+.kiro/
+.qoder/
+skills/graphify-out/
+sqlite_mcp_server.db
 .mcp.json
 opencode.json
 config/mcporter.json

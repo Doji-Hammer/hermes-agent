@@ -315,6 +315,7 @@ _PROVIDER_MODELS: dict[str, list[str]] = {
         "kimi-k2-0905-preview",
     ],
     "stepfun": [
+        "step-3.7-flash",
         "step-3.5-flash",
         "step-3.5-flash-2603",
     ],
@@ -2254,6 +2255,46 @@ def _merge_with_models_dev(provider: str, curated: list[str]) -> list[str]:
     return merged
 
 
+_STEPFUN_MEDIA_MODEL_PREFIXES: tuple[str, ...] = (
+    "stepaudio-",
+    "step-tts-",
+    "step-asr-",
+    "step-image-",
+)
+
+
+def _is_stepfun_chat_model(model_id: str) -> bool:
+    """Return True for StepFun chat/agent models, false for media models."""
+    mid = str(model_id or "").strip()
+    if not mid:
+        return False
+    lowered = mid.lower()
+    if lowered.startswith(_STEPFUN_MEDIA_MODEL_PREFIXES):
+        return False
+    return lowered.startswith("step-")
+
+
+def _merge_stepfun_chat_catalog(live_models: list[str]) -> list[str]:
+    """Merge curated StepFun chat models with live chat-only catalog entries.
+
+    StepFun's `/models` endpoint lists chat, image, ASR, and TTS models in one
+    response. The Hermes chat model picker must not expose media-only IDs such
+    as `step-image-edit-2` or `stepaudio-2.5-tts` as selectable chat models.
+    """
+    curated = list(_PROVIDER_MODELS.get("stepfun", []))
+    merged = list(curated)
+    seen = {m.lower() for m in merged}
+    for model in live_models:
+        if not _is_stepfun_chat_model(model):
+            continue
+        key = model.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(model)
+    return merged
+
+
 def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) -> list[str]:
     """Return the best known model catalog for a provider.
 
@@ -2320,7 +2361,7 @@ def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) 
             if api_key and base_url:
                 live = fetch_api_models(api_key, base_url)
                 if live:
-                    return live
+                    return _merge_stepfun_chat_catalog(live)
         except Exception:
             pass
     if normalized == "anthropic":

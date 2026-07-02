@@ -1,0 +1,7 @@
+name: stepfun
+version: 1.0.0
+description: "StepFun image generation backend (step-image-edit-2). Text-to-image and image editing."
+author: NousResearch
+kind: backend
+requires_env:
+  - STEPFUN_API_KEY

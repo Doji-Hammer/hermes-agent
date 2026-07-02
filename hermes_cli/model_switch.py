@@ -1506,6 +1506,43 @@ def list_authenticated_providers(
         if normed:
             _builtin_endpoints.add(normed)
 
+    def _has_configured_secret(env_vars: list[str] | tuple[str, ...]) -> bool:
+        """Read-only API-key presence check for picker/inventory discovery.
+
+        ``list_authenticated_providers`` is used by model picker inventory
+        paths that should not mutate credential state.  In particular, do not
+        call ``load_pool()`` just to discover dotenv/secret-scoped API keys:
+        that helper auto-seeds ``auth.json`` by design.  Mirror the same secret
+        sources here without persisting anything.
+        """
+        try:
+            from hermes_cli.auth import has_usable_secret
+            from hermes_cli.config import get_env_value
+            from agent.secret_scope import get_secret as _get_scoped_secret
+        except Exception:
+            return any(os.environ.get(ev) for ev in env_vars)
+
+        for env_var in env_vars:
+            try:
+                value = get_env_value(env_var) or _get_scoped_secret(env_var, "") or ""
+            except Exception:
+                value = os.environ.get(env_var, "")
+            if has_usable_secret(value):
+                return True
+        return False
+
+    def _has_persisted_pool_credentials(provider_id: str) -> bool:
+        """Return whether auth.json already contains pool entries, read-only."""
+        try:
+            from hermes_cli.auth import _load_auth_store, read_credential_pool
+            store = _load_auth_store()
+            pool = store.get("credential_pool", {}) if isinstance(store, dict) else {}
+            if isinstance(pool, dict) and pool.get(provider_id):
+                return True
+            return bool(read_credential_pool(provider_id))
+        except Exception:
+            return False
+
     def _has_fast_aws_sdk_signal() -> bool:
         """Return True when explicit AWS auth config is present.
 
@@ -1632,16 +1669,10 @@ def list_authenticated_providers(
             if not isinstance(env_vars, list):
                 continue
 
-        # Check if any env var is set
-        has_creds = any(os.environ.get(ev) for ev in env_vars)
+        # Check if any env/.env/secret-scoped API key is configured.
+        has_creds = _has_configured_secret(env_vars)
         if not has_creds:
-            try:
-                from hermes_cli.auth import _load_auth_store
-                store = _load_auth_store()
-                if store and store.get("credential_pool", {}).get(hermes_id):
-                    has_creds = True
-            except Exception:
-                pass
+            has_creds = _has_persisted_pool_credentials(hermes_id)
         if not has_creds:
             continue
 
@@ -1700,13 +1731,13 @@ def list_authenticated_providers(
         if overlay.auth_type == "aws_sdk":
             has_creds = _has_aws_sdk_creds_for_listing(hermes_slug)
         elif overlay.extra_env_vars:
-            has_creds = any(os.environ.get(ev) for ev in overlay.extra_env_vars)
+            has_creds = _has_configured_secret(list(overlay.extra_env_vars))
         # Also check api_key_env_vars from PROVIDER_REGISTRY for api_key auth_type
         if not has_creds and overlay.auth_type == "api_key":
             for _key in (pid, hermes_slug):
                 pcfg = _auth_registry.get(_key)
                 if pcfg and pcfg.api_key_env_vars:
-                    if any(os.environ.get(ev) for ev in pcfg.api_key_env_vars):
+                    if _has_configured_secret(list(pcfg.api_key_env_vars)):
                         has_creds = True
                         break
         # Check auth store and credential pool for non-env-var credentials.
@@ -1722,36 +1753,30 @@ def list_authenticated_providers(
                     has_creds = True
             except Exception as exc:
                 logger.debug("Auth store check failed for %s: %s", pid, exc)
-        # Fallback: check the credential pool with full auto-seeding.
-        # This catches credentials that exist in external stores (e.g.
-        # Codex CLI ~/.codex/auth.json) which _seed_from_singletons()
-        # imports on demand but aren't in the raw auth.json yet.
+        # Fallback: check already-persisted credential pool entries, read-only.
+        # Do NOT call load_pool() here: load_pool() intentionally auto-seeds
+        # env/singleton credentials into auth.json, while picker inventory must
+        # not create credentials as a side effect.
         if not has_creds:
-            try:
-                from agent.credential_pool import load_pool
-                pool = load_pool(hermes_slug)
-                if pool.has_credentials():
-                    has_creds = True
-            except Exception as exc:
-                logger.debug("Credential pool check failed for %s: %s", hermes_slug, exc)
-        # Fallback: check external credential files directly.
-        # The credential pool gates anthropic behind
-        # is_provider_explicitly_configured() to prevent auxiliary tasks
-        # from silently consuming Claude Code tokens (PR #4210).
-        # But the /model picker is discovery-oriented — we WANT to show
-        # providers the user can switch to, even if they aren't currently
-        # configured.
+            has_creds = _has_persisted_pool_credentials(hermes_slug)
+        # Fallback: check Anthropic external credential files directly, but
+        # only when Anthropic was explicitly configured. Runtime credential
+        # loading uses the same explicit-config gate; showing a picker row when
+        # this gate is false creates a false-positive provider that fails
+        # before request.
         if not has_creds and hermes_slug == "anthropic":
             try:
+                from hermes_cli.auth import is_provider_explicitly_configured
                 from agent.anthropic_adapter import (
                     read_claude_code_credentials,
                     read_hermes_oauth_credentials,
                 )
-                hermes_creds = read_hermes_oauth_credentials()
-                cc_creds = read_claude_code_credentials()
-                if (hermes_creds and hermes_creds.get("accessToken")) or \
-                   (cc_creds and cc_creds.get("accessToken")):
-                    has_creds = True
+                if is_provider_explicitly_configured("anthropic"):
+                    hermes_creds = read_hermes_oauth_credentials()
+                    cc_creds = read_claude_code_credentials()
+                    if (hermes_creds and hermes_creds.get("accessToken")) or \
+                       (cc_creds and cc_creds.get("accessToken")):
+                        has_creds = True
             except Exception as exc:
                 logger.debug("Anthropic external creds check failed: %s", exc)
         if not has_creds:
@@ -1856,7 +1881,7 @@ def list_authenticated_providers(
         _cp_config = _auth_registry.get(_cp.slug)
         _cp_has_creds = False
         if _cp_config and _cp_config.api_key_env_vars:
-            _cp_has_creds = any(os.environ.get(ev) for ev in _cp_config.api_key_env_vars)
+            _cp_has_creds = _has_configured_secret(list(_cp_config.api_key_env_vars))
         # Also check auth store and credential pool
         if not _cp_has_creds:
             try:
@@ -1868,13 +1893,7 @@ def list_authenticated_providers(
             except Exception:
                 pass
         if not _cp_has_creds:
-            try:
-                from agent.credential_pool import load_pool
-                _cp_pool = load_pool(_cp.slug)
-                if _cp_pool.has_credentials():
-                    _cp_has_creds = True
-            except Exception:
-                pass
+            _cp_has_creds = _has_persisted_pool_credentials(_cp.slug)
 
         # Special case: aws_sdk auth (bedrock) — no API key env vars,
         # credentials come from the boto3 credential chain (env vars,

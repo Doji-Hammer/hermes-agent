@@ -195,15 +195,28 @@ class TestProviderModelIds:
     def test_unknown_provider_returns_empty(self):
         assert provider_model_ids("some-unknown-provider") == []
 
-    def test_stepfun_prefers_live_catalog(self):
+    def test_stepfun_filters_media_models_from_live_catalog(self):
         with patch(
             "hermes_cli.auth.resolve_api_key_provider_credentials",
-            return_value={"api_key": "***", "base_url": "https://api.stepfun.com/step_plan/v1"},
+            return_value={"api_key": "***", "base_url": "https://api.stepfun.ai/step_plan/v1"},
         ), patch(
             "hermes_cli.models.fetch_api_models",
-            return_value=["step-3.5-flash", "step-3-agent-lite"],
+            return_value=[
+                "stepaudio-2.5-tts",
+                "stepaudio-2.5-asr",
+                "step-image-edit-2",
+                "step-3.7-flash",
+                "step-3.5-flash",
+                "step-3-agent-lite",
+            ],
         ):
-            assert provider_model_ids("stepfun") == ["step-3.5-flash", "step-3-agent-lite"]
+            assert provider_model_ids("stepfun") == [
+                "step-3.7-flash",
+                "step-3.5-flash",
+                "step-3.5-flash-2603",
+                "step-3-agent-lite",
+            ]
+
 
     def test_copilot_prefers_live_catalog(self):
         with patch("hermes_cli.auth.resolve_api_key_provider_credentials", return_value={"api_key": "gh-token"}), \

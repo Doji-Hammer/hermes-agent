@@ -1,0 +1,7 @@
+name: stepfun
+version: 1.0.0
+description: "StepFun TTS backend (stepaudio-2.5-tts / step-tts-2)."
+author: NousResearch
+kind: backend
+requires_env:
+  - STEPFUN_API_KEY
